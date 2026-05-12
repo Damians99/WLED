@@ -379,6 +379,9 @@ void handleOnOff(bool forceOff)
       if (rlyPin>=0) {
         // note: pinMode is set in first call to handleOnOff(true) in beginStrip()
         digitalWrite(rlyPin, rlyMde); // set to on state
+        #ifdef WLED_DEBUG
+          DEBUG_PRINTF("HandleONOFF: Relay pin : %d was set to %d\n", rlyPin,rlyMde);
+        #endif
         delay(RELAY_DELAY); // let power stabilize before sending LED data (#346 #812 #3581 #3955)
       }
       offMode = false;
@@ -389,6 +392,9 @@ void handleOnOff(bool forceOff)
       BusManager::off();
       if (rlyPin>=0) {
         digitalWrite(rlyPin, !rlyMde); // set output before disabling high-z state to avoid output glitches
+        #ifdef WLED_DEBUG
+          DEBUG_PRINTF("HandleONOFF: Relay pin : %d was set to %d\n", rlyPin,!rlyMde);
+        #endif
         pinMode(rlyPin, rlyOpenDrain ? OUTPUT_OPEN_DRAIN : OUTPUT);
       }
       offMode = true;

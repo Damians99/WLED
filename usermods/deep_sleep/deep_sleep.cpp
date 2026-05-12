@@ -10,6 +10,9 @@
 #ifndef DEEPSLEEP_WAKEUPPIN
 #define DEEPSLEEP_WAKEUPPIN 0
 #endif
+#ifndef WIFI_POWER_SUPPLY_GPIO
+#define WIFI_POWER_SUPPLY_GPIO 19
+#endif
 #ifndef DEEPSLEEP_WAKEWHENHIGH
 #define DEEPSLEEP_WAKEWHENHIGH 0
 #endif
@@ -35,6 +38,9 @@ class DeepSleepUsermod : public Usermod {
     bool enabled = false; // do not enable by default
     bool initDone = false;
     uint8_t wakeupPin = DEEPSLEEP_WAKEUPPIN;
+    uint8_t wifiSupplyPin = WIFI_POWER_SUPPLY_GPIO;
+    bool powerEnabled = false; // first loop after wakup (relay power disabled)
+    unsigned long powerOnTime = 0;
     uint8_t wakeWhenHigh = DEEPSLEEP_WAKEWHENHIGH; // wake up when pin goes high if 1, triggers on low if 0
     bool noPull = true; // use pullup/pulldown resistor
     bool enableTouchWakeup = false;
@@ -125,7 +131,21 @@ class DeepSleepUsermod : public Usermod {
     // setup is called at boot (or in this case after every exit of sleep mode)
     void setup() {
       //TODO: if the de-init of RTC pins is required to do it could be done here
-      //rtc_gpio_deinit(wakeupPin);
+      rtc_gpio_deinit((gpio_num_t)wakeupPin);
+      gpio_hold_dis((gpio_num_t)wakeupPin); // disable hold to use pin as normal output during runtime, will be reconfigured for deep sleep in loop() before going to sleep
+      rtc_gpio_deinit((gpio_num_t)rlyPin);
+      gpio_hold_dis((gpio_num_t)rlyPin); // disable hold to use pin as normal output during runtime, will be reconfigured for deep sleep in loop() before going to sleep
+
+      pinMode(wifiSupplyPin, OUTPUT);
+      digitalWrite(wifiSupplyPin, HIGH); // turn on Wi-Fi power supply 
+
+
+      // if(enabled){
+      //   bri = 0;   // block WLED from drawing the strip before we turn on the power to avoid glitches (brightness = 0)
+      //   digitalWrite(rlyPin, !rlyMde);   // LED Power supply off at Boot
+      //   int powerOnTime = millis() + 5000;    // On delay of relay and led strip
+      // }
+
       #ifdef WLED_DEBUG
         DEBUG_PRINTF("sleep wakeup cause: %d\n", esp_sleep_get_wakeup_cause());
       #endif
@@ -135,7 +155,20 @@ class DeepSleepUsermod : public Usermod {
     }
 
     void loop() {
+
       if (!enabled) return;
+
+      // if (!powerEnabled && millis() > powerOnTime) { //delay turning on the power to avoid glitches during bootup
+      //   digitalWrite(rlyPin, rlyMde); // switch on power to the strip
+      //   delay(RELAY_DELAY); // let power stabilize before sending LED data (#346 #812 #3581 #3955)
+      //   applyPreset(bootPreset);                              // Apply bootup present
+      //   strip.show();  
+      //   powerEnabled = true;
+      //   #ifdef WLED_DEBUG
+      //     DEBUG_PRINTF("Relay pin : %d was set to %d\n, Present %d was applied", rlyPin, rlyMde, bootPreset);
+      //   #endif
+      // }
+
       if (!offMode) { // LEDs are on
         lastLoopTime = 0; // reset timer
         if (delaycounter)
@@ -237,9 +270,30 @@ class DeepSleepUsermod : public Usermod {
       delay(1); // wait for pins to be ready
       rtc_gpio_hold_en((gpio_num_t)wakeupPin); // latch and hold the configured GPIO state during deep sleep
     #endif
+
+      //relay fix off state during deep sleep
+      if(pin_is_valid(rlyPin)) {
+
+        rtc_gpio_hold_dis((gpio_num_t)rlyPin); // disable hold so we can (re)configure pin
+        rtc_gpio_init((gpio_num_t)rlyPin);     // hand the pin over to RTC module
+        rtc_gpio_set_direction((gpio_num_t)rlyPin, RTC_GPIO_MODE_OUTPUT_ONLY);
+        rtc_gpio_set_level((gpio_num_t)rlyPin, !rlyMde); // set pin to actual level (off)
+
+        rtc_gpio_hold_en((gpio_num_t)rlyPin);      
+        
+        #ifdef WLED_DEBUG
+        DEBUG_PRINTF("Deep Sleep: relay pin : %d was set to %d\n", rlyPin, !rlyMde);
+        #endif
+      }
+
+
       WiFi.mode(WIFI_OFF);  // Completely shut down the Wi-Fi module
+
+      digitalWrite(wifiSupplyPin, LOW); // cut power to Wi-Fi module if possible to save more power during sleep
+
       if (halerror == ESP_OK) esp_deep_sleep_start(); // go into deep sleep
       else DEBUG_PRINTLN(F("sleep failed"));
+      
     }
 
     //void connected() {} //unused, this is called every time the WiFi is (re)connected
@@ -259,6 +313,7 @@ class DeepSleepUsermod : public Usermod {
       top["presetWake"] = presetWake;
       top["wakeAfter"] = wakeupAfter;
       top["delaySleep"] = sleepDelay;
+      top["wifiPowerSupplyGPIO"] = wifiSupplyPin;
     }
 
     bool readFromConfig(JsonObject& root) override
@@ -266,7 +321,13 @@ class DeepSleepUsermod : public Usermod {
       // default settings values could be set here (or below using the 3-argument getJsonValue()) instead of in the class definition or constructor
       // setting them inside readFromConfig() is slightly more robust, handling the rare but plausible use case of single value being missing after boot (e.g. if the cfg.json was manually edited and a value was removed)
       JsonObject top = root[FPSTR(_name)];
+      JsonObject hw = root["hw"];
+      // JsonObject relay = hw["relay"];
+
       bool configComplete = !top.isNull();
+
+      // configComplete &= getJsonValue(relay["pin"], relayPin, DEEPSLEEP_RELAYPIN);
+      // configComplete &= getJsonValue(relay["rev"], relayMode, DEEPSLEEP_RELAYPIN);
 
       configComplete &= getJsonValue(top[FPSTR(_enabled)], enabled);
       configComplete &= getJsonValue(top["gpio"], wakeupPin, DEEPSLEEP_WAKEUPPIN);
@@ -283,7 +344,7 @@ class DeepSleepUsermod : public Usermod {
       configComplete &= getJsonValue(top["presetWake"], presetWake);
       configComplete &= getJsonValue(top["wakeAfter"], wakeupAfter, DEEPSLEEP_WAKEUPINTERVAL);
       configComplete &= getJsonValue(top["delaySleep"], sleepDelay, DEEPSLEEP_DELAY);
-
+      configComplete &= getJsonValue(top["wifiPowerSupplyGPIO"], wifiSupplyPin, WIFI_POWER_SUPPLY_GPIO);
       return configComplete;
     }
 
@@ -305,6 +366,17 @@ class DeepSleepUsermod : public Usermod {
           oappend(SET_F(");"));
         }
       }
+
+      // dropdown for wifi supply pin
+      oappend(SET_F("dd=addDropdown('DeepSleep','wifiPowerSupplyGPIO');"));
+      for (int pin = 0; pin < 49; pin++) { // possible pins are in range 0-48
+        oappend(SET_F("addOption(dd,'"));
+        oappend(String(pin).c_str());
+        oappend(SET_F("',"));
+        oappend(String(pin).c_str());
+        oappend(SET_F(");"));
+      }
+      
     #ifndef CONFIG_IDF_TARGET_ESP32C3
       // dropdown for touch wakeupPin
       oappend(SET_F("dd=addDropdown('DeepSleep','touchPin');"));
